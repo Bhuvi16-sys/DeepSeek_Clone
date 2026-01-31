@@ -1,46 +1,69 @@
-import { Webhook} from "svix";
-import connectDB from "@/config/db";
-import User from "@/models/User";
-import { headers } from "next/headers";
-import { NextRequest, NextResponse } from "next/server";
+import { Webhook } from "svix";
+import connectDB from "../../config/db";
+import User from "../../models/User";
 
+import { headers } from "next/headers";
+import { NextResponse } from "next/server";
 
 export async function POST(req) {
-    const wh = new Webhook(process.env.SIGNING_SECRET)
-    const headerPayload = await headers()
-    const svixHeaders = {
-        "svix-id": headerPayload.get("svix-id"),
-        "svix-signature" : headerPayload.get("svix-signature"),
+  const secret = process.env.CLERK_WEBHOOK_SECRET;
 
-    };
+  if (!secret) {
+    return NextResponse.json(
+      { error: "Missing CLERK_WEBHOOK_SECRET" },
+      { status: 500 }
+    );
+  }
+
+  const wh = new Webhook(secret);
+  const headerPayload = headers();
+
+  const svixHeaders = {
+    "svix-id": headerPayload.get("svix-id"),
+    "svix-signature": headerPayload.get("svix-signature"),
+    "svix-timestamp": headerPayload.get("svix-timestamp"),
+  };
+
+  let event;
+
+  try {
     const payload = await req.json();
     const body = JSON.stringify(payload);
-    const {data, type} = wh.verify(body, svixHeaders);
+    event = wh.verify(body, svixHeaders);
+  } catch (err) {
+    return NextResponse.json(
+      { error: "Invalid webhook signature" },
+      { status: 400 }
+    );
+  }
 
-    const userData = {
-        _id: data.id,
-        email: data.email_addresses[0].email_address,
-        name: `${data.first_name} ${data.last_name}`,
-        image: data.image_url,
+  const { data, type } = event;
 
-    };
-    await connectDB();
-    switch(type) {
-        case 'user.created':
-            await User.create(userData);
-            break;
+  const userData = {
+    _id: data.id,
+    email: data.email_addresses?.[0]?.email_address,
+    name: `${data.first_name ?? ""} ${data.last_name ?? ""}`,
+    image: data.image_url,
+  };
 
-        case 'user.updated':
-            await User.findByIdAndUpdate(data.id, userData);
-            break;
+  await connectDB();
 
-        case 'user.deleted':
-            await User.findByIdAndDelete(data.id);
-            break;
+  switch (type) {
+    case "user.created":
+      await User.create(userData);
+      break;
 
-        default :
-            break;
-    }   
-    return NextRequest.json({message: 'event received'}); 
+    case "user.updated":
+      await User.findByIdAndUpdate(data.id, userData);
+      break;
 
+    case "user.deleted":
+      await User.findByIdAndDelete(data.id);
+      break;
+
+    default:
+      break;
+  }
+
+  return NextResponse.json({ message: "Event received" });
 }
